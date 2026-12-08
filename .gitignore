@@ -1,0 +1,13 @@
+# Sanal ortam ve Python önbelleği
+venv/
+__pycache__/
+*.pyc
+
+# İndirilen medya ve geçici dosyalar
+downloads/
+*.mp4
+*.mp3
+*.zip
+
+# İkili (binary) çalıştırılabilir dosyalar
+yt-dlp/*.exe

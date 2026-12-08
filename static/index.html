@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Yerel YouTube İndirici</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --success: #10b981;
+      --error: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      max-width: 680px;
+      margin: 48px auto;
+      padding: 0 20px;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+    }
+    .header h2 { font-size: 20px; font-weight: 700; }
+    .btn-secondary {
+      background: var(--card);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn-secondary:hover { color: var(--text); border-color: #475569; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px;
+    }
+    .input-group { display: flex; gap: 10px; }
+    input[type="text"], select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 14px;
+      outline: none;
+    }
+    input[type="text"] { flex: 1; }
+    input[type="text"]:focus, select:focus { border-color: var(--primary); }
+    button.primary {
+      background: var(--primary);
+      color: white;
+      border: none;
+      border-radius: 8px;
+      padding: 12px 20px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button.primary:hover { background: var(--primary-hover); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .options-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .options-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--primary);
+      cursor: pointer;
+    }
+    .options-row label { cursor: pointer; }
+
+    #preview {
+      display: none;
+      margin-top: 18px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      gap: 16px;
+      align-items: center;
+    }
+    #preview img {
+      width: 160px;
+      height: 90px;
+      object-fit: cover;
+      border-radius: 8px;
+      background: #000;
+    }
+    .meta { flex: 1; }
+    .meta h3 { font-size: 15px; line-height: 1.4; margin-bottom: 6px; }
+    .meta p { font-size: 13px; color: var(--muted); }
+
+    .controls { display: flex; gap: 10px; margin-top: 16px; }
+    .controls select { flex: 1; }
+
+    #progress-area {
+      display: none;
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    .bar-bg {
+      width: 100%;
+      height: 10px;
+      background: var(--bg);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--primary);
+      transition: width 0.25s ease;
+    }
+    .bar-fill.done { background: var(--success); }
+    .bar-fill.err { background: var(--error); }
+    #status-text { font-size: 13px; color: var(--muted); word-break: break-word; }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <h2>YouTube İndirici</h2>
+    <button class="btn-secondary" id="update-btn" onclick="updateYtDlp()">yt-dlp Güncelle</button>
+  </div>
+
+  <div class="card">
+    <div class="input-group">
+      <input type="text" id="url" placeholder="YouTube video veya oynatma listesi linkini yapıştırın..." />
+      <button class="primary" id="fetch-btn" onclick="fetchInfo()">Getir</button>
+    </div>
+
+    <div class="options-row">
+      <input type="checkbox" id="is-playlist" />
+      <label for="is-playlist">Oynatma listesi (Playlist) olarak tüm videoları ZIP indir</label>
+    </div>
+
+    <div id="preview">
+      <img id="thumb" src="" alt="Kapak">
+      <div class="meta">
+        <h3 id="video-title">-</h3>
+        <p id="video-sub">-</p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <select id="quality">
+        <option value="best">Video - En İyi Kalite (MP4)</option>
+        <option value="1080">Video - 1080p Full HD (MP4)</option>
+        <option value="720">Video - 720p HD (MP4)</option>
+        <option value="480">Video - 480p (MP4)</option>
+        <option value="mp3">Ses - En Yüksek Kalite (MP3)</option>
+      </select>
+      <button class="primary" id="dl-btn" onclick="startDownload()">İndir</button>
+    </div>
+
+    <div id="progress-area">
+      <div class="bar-bg"><div class="bar-fill" id="bar-fill"></div></div>
+      <div id="status-text">Hazırlanıyor...</div>
+    </div>
+  </div>
+
+  <script>
+    let eventSource = null;
+
+    document.getElementById("url").addEventListener("paste", () => {
+      setTimeout(fetchInfo, 100);
+    });
+
+    async function fetchInfo() {
+      const url = document.getElementById("url").value.trim();
+      if (!url) return;
+
+      // Önceki indirme durumunu ve ilerleme çubuğunu sıfırla
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+      const progressArea = document.getElementById("progress-area");
+      const barFill = document.getElementById("bar-fill");
+      const statusText = document.getElementById("status-text");
+      progressArea.style.display = "none";
+      barFill.className = "bar-fill";
+      barFill.style.width = "0%";
+      statusText.innerText = "";
+
+      // Önceki önizleme alanını ve playlist seçimini sıfırla
+      document.getElementById("preview").style.display = "none";
+      document.getElementById("thumb").src = "";
+      document.getElementById("video-title").innerText = "-";
+      document.getElementById("video-sub").innerText = "-";
+      document.getElementById("is-playlist").checked = false;
+
+      const fetchBtn = document.getElementById("fetch-btn");
+      fetchBtn.disabled = true;
+      fetchBtn.innerText = "Yükleniyor...";
+
+      try {
+        const res = await fetch("/api/info", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          if (data.thumbnail) document.getElementById("thumb").src = data.thumbnail;
+          document.getElementById("video-title").innerText = data.title;
+          document.getElementById("video-sub").innerText = `${data.uploader} • ${data.duration}`;
+          document.getElementById("preview").style.display = "flex";
+          document.getElementById("is-playlist").checked = Boolean(data.is_playlist);
+        }
+      } catch (e) {
+        console.error(e);
+      } finally {
+        fetchBtn.disabled = false;
+        fetchBtn.innerText = "Getir";
+      }
+    }
+
+    async function startDownload() {
+      const url = document.getElementById("url").value.trim();
+      const quality = document.getElementById("quality").value;
+      const is_playlist = document.getElementById("is-playlist").checked;
+      if (!url) return;
+
+      const dlBtn = document.getElementById("dl-btn");
+      const progressArea = document.getElementById("progress-area");
+      const barFill = document.getElementById("bar-fill");
+      const statusText = document.getElementById("status-text");
+
+      if (eventSource) eventSource.close();
+
+      dlBtn.disabled = true;
+      progressArea.style.display = "block";
+      barFill.className = "bar-fill";
+      barFill.style.width = "0%";
+      statusText.innerText = "İndirme kuyruğa alınıyor...";
+
+      try {
+        const res = await fetch("/api/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, quality, is_playlist })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusText.innerText = `Hata: ${data.detail}`;
+          dlBtn.disabled = false;
+          return;
+        }
+
+        const taskId = data.task_id;
+        eventSource = new EventSource(`/api/progress/${taskId}`);
+
+        eventSource.onmessage = (event) => {
+          const task = JSON.parse(event.data);
+          barFill.style.width = `${task.percent}%`;
+          statusText.innerText = task.message;
+
+          if (task.status === "completed") {
+            barFill.classList.add("done");
+            dlBtn.disabled = false;
+            eventSource.close();
+
+            // Tarayıcı üzerinden doğrudan bilgisayara indirmeyi tetikle
+            const link = document.createElement("a");
+            link.href = `/api/fetch-file/${taskId}`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+
+            statusText.innerText = "İndirme tamamlandı!";
+          } else if (task.status === "error") {
+            barFill.classList.add("err");
+            dlBtn.disabled = false;
+            eventSource.close();
+          }
+        };
+      } catch (err) {
+        statusText.innerText = "Bağlantı hatası.";
+        dlBtn.disabled = false;
+      }
+    }
+
+    async function updateYtDlp() {
+      const btn = document.getElementById("update-btn");
+      btn.disabled = true;
+      btn.innerText = "Güncelleniyor...";
+      try {
+        const res = await fetch("/api/update", { method: "POST" });
+        const data = await res.json();
+        alert(data.output || "Güncelleme kontrolü tamamlandı.");
+      } catch (e) {
+        alert("Güncelleme sırasında hata oluştu.");
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "yt-dlp Güncelle";
+      }
+    }
+  </script>
+</body>
+</html>
