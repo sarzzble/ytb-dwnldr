@@ -11,3 +11,8 @@ downloads/
 
 # İkili (binary) çalıştırılabilir dosyalar
 yt-dlp/*.exe
+
+# Gereksiz dosyalar
+build/
+dist/
+*.spec
