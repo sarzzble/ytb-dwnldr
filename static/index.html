@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Yerel YouTube İndirici</title>
+    <title>Yerel Video İndirici</title>
     <style>
       :root {
         --bg: #0f172a;
@@ -11,6 +11,8 @@
         --border: #334155;
         --primary: #2563eb;
         --primary-hover: #1d4ed8;
+        --danger: #dc2626;
+        --danger-hover: #b91c1c;
         --text: #f8fafc;
         --muted: #94a3b8;
         --success: #10b981;
@@ -42,10 +44,6 @@
         font-size: 20px;
         font-weight: 700;
       }
-      .header-actions {
-        display: flex;
-        gap: 8px;
-      }
       .btn-secondary {
         background: var(--card);
         color: var(--muted);
@@ -58,13 +56,6 @@
       .btn-secondary:hover {
         color: var(--text);
         border-color: #475569;
-      }
-      .btn-close {
-        color: var(--error);
-      }
-      .btn-close:hover {
-        border-color: var(--error);
-        color: var(--error);
       }
       .card {
         background: var(--card);
@@ -107,6 +98,21 @@
       button.primary:hover {
         background: var(--primary-hover);
       }
+      button.danger {
+        background: var(--danger);
+        color: white;
+        border: none;
+        border-radius: 8px;
+        padding: 12px 18px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        display: none;
+      }
+      button.danger:hover {
+        background: var(--danger-hover);
+      }
       button:disabled {
         opacity: 0.5;
         cursor: not-allowed;
@@ -128,6 +134,18 @@
       }
       .options-row label {
         cursor: pointer;
+      }
+
+      #info-error {
+        display: none;
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: rgba(239, 68, 68, 0.12);
+        border: 1px solid rgba(239, 68, 68, 0.35);
+        color: #fca5a5;
+        font-size: 13px;
+        line-height: 1.4;
       }
 
       #preview {
@@ -159,7 +177,7 @@
       }
 
       .controls {
-        display: flex;
+        display: none;
         gap: 10px;
         margin-top: 16px;
       }
@@ -202,15 +220,10 @@
   </head>
   <body>
     <div class="header">
-      <h2>YouTube İndirici</h2>
-      <div class="header-actions">
-        <button class="btn-secondary" id="update-btn" onclick="updateYtDlp()">
-          yt-dlp Güncelle
-        </button>
-        <button class="btn-secondary btn-close" onclick="closeApp()">
-          Kapat
-        </button>
-      </div>
+      <h2>Video İndirici</h2>
+      <button class="btn-secondary" id="update-btn" onclick="updateYtDlp()">
+        yt-dlp Güncelle
+      </button>
     </div>
 
     <div class="card">
@@ -218,7 +231,7 @@
         <input
           type="text"
           id="url"
-          placeholder="YouTube video veya oynatma listesi linkini yapıştırın..."
+          placeholder="Video veya oynatma listesi linkini yapıştırın..."
         />
         <button class="primary" id="fetch-btn" onclick="fetchInfo()">
           Getir
@@ -232,6 +245,8 @@
         >
       </div>
 
+      <div id="info-error"></div>
+
       <div id="preview">
         <img id="thumb" src="" alt="Kapak" />
         <div class="meta">
@@ -240,16 +255,15 @@
         </div>
       </div>
 
-      <div class="controls">
+      <div class="controls" id="controls-area">
         <select id="quality">
-          <option value="best">Video - En İyi Kalite (MP4)</option>
-          <option value="1080">Video - 1080p Full HD (MP4)</option>
-          <option value="720">Video - 720p HD (MP4)</option>
-          <option value="480">Video - 480p (MP4)</option>
           <option value="mp3">Ses - En Yüksek Kalite (MP3)</option>
         </select>
         <button class="primary" id="dl-btn" onclick="startDownload()">
           İndir
+        </button>
+        <button class="danger" id="cancel-btn" onclick="cancelDownload()">
+          İptal Et
         </button>
       </div>
 
@@ -261,49 +275,123 @@
 
     <script>
       let eventSource = null;
+      let currentTaskId = null;
+      let infoAbortController = null;
 
-      // Sekme açık olduğu sürece sunucuya canlılık sinyali gönder
-      function sendHeartbeat() {
+      const QUALITY_LABELS = {
+        2160: "Video - 4K Ultra HD (2160p MP4)",
+        1440: "Video - 2K QHD (1440p MP4)",
+        1080: "Video - 1080p Full HD (MP4)",
+        720: "Video - 720p HD (MP4)",
+        480: "Video - 480p (MP4)",
+        360: "Video - 360p (MP4)",
+        240: "Video - 240p (MP4)",
+        144: "Video - 144p (MP4)",
+      };
+
+      function renderQualityOptions(heights = []) {
+        const select = document.getElementById("quality");
+        select.innerHTML = "";
+
+        if (heights.length > 0) {
+          heights.forEach((h, index) => {
+            const opt = document.createElement("option");
+            opt.value = String(h);
+            const baseLabel = QUALITY_LABELS[h] || `Video - ${h}p (MP4)`;
+            opt.textContent = index === 0 ? `${baseLabel}` : baseLabel;
+            select.appendChild(opt);
+          });
+        } else {
+          const bestOpt = document.createElement("option");
+          bestOpt.value = "best";
+          bestOpt.textContent = "Video - En İyi Kalite (MP4)";
+          select.appendChild(bestOpt);
+        }
+
+        const mp3Opt = document.createElement("option");
+        mp3Opt.value = "mp3";
+        mp3Opt.textContent = "Ses - En Yüksek Kalite (MP3)";
+        select.appendChild(mp3Opt);
+      }
+
+      setInterval(() => {
         fetch("/api/heartbeat", { method: "POST" }).catch(() => {});
-      }
-      sendHeartbeat();
-      const heartbeatTimer = setInterval(sendHeartbeat, 2000);
-
-      async function closeApp() {
-        clearInterval(heartbeatTimer);
-        try {
-          await fetch("/api/shutdown", { method: "POST" });
-        } catch (e) {}
-        document.body.innerHTML =
-          "<p style='color:#94a3b8;text-align:center;margin-top:80px;'>Uygulama kapatıldı. Bu sekmeyi kapatabilirsiniz.</p>";
-        window.close();
-      }
+      }, 2000);
 
       document.getElementById("url").addEventListener("paste", () => {
         setTimeout(fetchInfo, 100);
       });
 
-      async function fetchInfo() {
-        const url = document.getElementById("url").value.trim();
-        if (!url) return;
-
-        if (eventSource) {
-          eventSource.close();
-          eventSource = null;
+      function isValidHttpUrl(str) {
+        try {
+          const parsed = new URL(str);
+          return parsed.protocol === "http:" || parsed.protocol === "https:";
+        } catch (_) {
+          return false;
         }
-        const progressArea = document.getElementById("progress-area");
-        const barFill = document.getElementById("bar-fill");
-        const statusText = document.getElementById("status-text");
-        progressArea.style.display = "none";
-        barFill.className = "bar-fill";
-        barFill.style.width = "0%";
-        statusText.innerText = "";
+      }
 
+      function showInfoError(msg) {
+        const box = document.getElementById("info-error");
+        box.innerText = msg;
+        box.style.display = "block";
+      }
+
+      function clearInfoError() {
+        const box = document.getElementById("info-error");
+        box.innerText = "";
+        box.style.display = "none";
+      }
+
+      function resetVideoPanels() {
         document.getElementById("preview").style.display = "none";
+        document.getElementById("controls-area").style.display = "none";
         document.getElementById("thumb").src = "";
         document.getElementById("video-title").innerText = "-";
         document.getElementById("video-sub").innerText = "-";
         document.getElementById("is-playlist").checked = false;
+        renderQualityOptions([]);
+      }
+
+      async function fetchInfo() {
+        const url = document.getElementById("url").value.trim();
+        clearInfoError();
+
+        if (!url) {
+          resetVideoPanels();
+          return;
+        }
+
+        if (!isValidHttpUrl(url)) {
+          resetVideoPanels();
+          showInfoError(
+            "Geçersiz bağlantı! Lütfen 'http://' veya 'https://' ile başlayan geçerli bir video linki yapıştırın.",
+          );
+          return;
+        }
+
+        if (infoAbortController) {
+          infoAbortController.abort();
+        }
+        infoAbortController = new AbortController();
+        const timeoutId = setTimeout(() => infoAbortController.abort(), 16000);
+
+        if (eventSource && !currentTaskId) {
+          eventSource.close();
+          eventSource = null;
+        }
+
+        if (!currentTaskId) {
+          const progressArea = document.getElementById("progress-area");
+          const barFill = document.getElementById("bar-fill");
+          const statusText = document.getElementById("status-text");
+          progressArea.style.display = "none";
+          barFill.className = "bar-fill";
+          barFill.style.width = "0%";
+          statusText.innerText = "";
+        }
+
+        resetVideoPanels();
 
         const fetchBtn = document.getElementById("fetch-btn");
         fetchBtn.disabled = true;
@@ -314,6 +402,7 @@
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ url }),
+            signal: infoAbortController.signal,
           });
           const data = await res.json();
           if (res.ok) {
@@ -322,33 +411,60 @@
             document.getElementById("video-title").innerText = data.title;
             document.getElementById("video-sub").innerText =
               `${data.uploader} • ${data.duration}`;
-            document.getElementById("preview").style.display = "flex";
             document.getElementById("is-playlist").checked = Boolean(
               data.is_playlist,
             );
+            renderQualityOptions(data.qualities || []);
+            document.getElementById("preview").style.display = "flex";
+            document.getElementById("controls-area").style.display = "flex";
+          } else {
+            showInfoError(data.detail || "Video bilgisi alınamadı.");
           }
         } catch (e) {
-          console.error(e);
+          if (e.name === "AbortError") {
+            showInfoError(
+              "İstek zaman aşımına uğradı (15 sn). Link geçersiz veya oturum (cookies.txt) gerektiriyor olabilir.",
+            );
+          } else {
+            showInfoError("Sunucuya bağlanılamadı.");
+          }
         } finally {
+          clearTimeout(timeoutId);
           fetchBtn.disabled = false;
           fetchBtn.innerText = "Getir";
         }
+      }
+
+      function setDownloadingUI(isDownloading) {
+        document.getElementById("dl-btn").disabled = isDownloading;
+        document.getElementById("quality").disabled = isDownloading;
+        document.getElementById("cancel-btn").style.display = isDownloading
+          ? "inline-block"
+          : "none";
       }
 
       async function startDownload() {
         const url = document.getElementById("url").value.trim();
         const quality = document.getElementById("quality").value;
         const is_playlist = document.getElementById("is-playlist").checked;
+
+        clearInfoError();
         if (!url) return;
 
-        const dlBtn = document.getElementById("dl-btn");
+        if (!isValidHttpUrl(url)) {
+          showInfoError(
+            "Geçersiz bağlantı! Lütfen geçerli bir video linki girin.",
+          );
+          return;
+        }
+
         const progressArea = document.getElementById("progress-area");
         const barFill = document.getElementById("bar-fill");
         const statusText = document.getElementById("status-text");
 
         if (eventSource) eventSource.close();
 
-        dlBtn.disabled = true;
+        setDownloadingUI(true);
         progressArea.style.display = "block";
         barFill.className = "bar-fill";
         barFill.style.width = "0%";
@@ -363,12 +479,13 @@
           const data = await res.json();
           if (!res.ok) {
             statusText.innerText = `Hata: ${data.detail}`;
-            dlBtn.disabled = false;
+            barFill.classList.add("err");
+            setDownloadingUI(false);
             return;
           }
 
-          const taskId = data.task_id;
-          eventSource = new EventSource(`/api/progress/${taskId}`);
+          currentTaskId = data.task_id;
+          eventSource = new EventSource(`/api/progress/${currentTaskId}`);
 
           eventSource.onmessage = (event) => {
             const task = JSON.parse(event.data);
@@ -377,25 +494,79 @@
 
             if (task.status === "completed") {
               barFill.classList.add("done");
-              dlBtn.disabled = false;
+              setDownloadingUI(false);
               eventSource.close();
 
+              const finishedId = currentTaskId;
+              currentTaskId = null;
+
               const link = document.createElement("a");
-              link.href = `/api/fetch-file/${taskId}`;
+              link.href = `/api/fetch-file/${finishedId}`;
               document.body.appendChild(link);
               link.click();
               link.remove();
 
               statusText.innerText = "İndirme tamamlandı!";
-            } else if (task.status === "error") {
+            } else if (task.status === "error" || task.status === "cancelled") {
               barFill.classList.add("err");
-              dlBtn.disabled = false;
+              setDownloadingUI(false);
+              currentTaskId = null;
               eventSource.close();
             }
           };
+
+          eventSource.onerror = () => {
+            if (currentTaskId) {
+              statusText.innerText = "İlerleme akışı kesildi.";
+              barFill.classList.add("err");
+              setDownloadingUI(false);
+              currentTaskId = null;
+            }
+            if (eventSource) eventSource.close();
+          };
         } catch (err) {
           statusText.innerText = "Bağlantı hatası.";
-          dlBtn.disabled = false;
+          barFill.classList.add("err");
+          setDownloadingUI(false);
+          currentTaskId = null;
+        }
+      }
+
+      async function cancelDownload() {
+        if (!currentTaskId) return;
+
+        const taskIdToCancel = currentTaskId;
+        currentTaskId = null;
+
+        if (eventSource) {
+          eventSource.close();
+          eventSource = null;
+        }
+
+        const cancelBtn = document.getElementById("cancel-btn");
+        const barFill = document.getElementById("bar-fill");
+        const statusText = document.getElementById("status-text");
+
+        barFill.classList.remove("done");
+        barFill.classList.add("err");
+        if (!barFill.style.width || parseFloat(barFill.style.width) <= 0) {
+          barFill.style.width = "100%";
+        }
+        statusText.innerText = "İndirme iptal ediliyor...";
+
+        cancelBtn.disabled = true;
+        cancelBtn.innerText = "İptal ediliyor...";
+
+        try {
+          await fetch(`/api/cancel/${taskIdToCancel}`, { method: "POST" });
+          statusText.innerText = "İndirme iptal edildi.";
+        } catch (e) {
+          console.error(e);
+          statusText.innerText = "İndirme iptal edildi.";
+        } finally {
+          cancelBtn.disabled = false;
+          cancelBtn.innerText = "İptal Et";
+          setDownloadingUI(false);
         }
       }
 
