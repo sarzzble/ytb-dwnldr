@@ -1,22 +1,38 @@
 import asyncio
 import json
+import os
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
+import time
 import uuid
+import webbrowser
 from pathlib import Path
+import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="Local YouTube Downloader")
 
-BASE_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(sys._MEIPASS)
+else:
+    BASE_DIR = Path(__file__).resolve().parent
+
 BIN_DIR = BASE_DIR / "yt-dlp"
 YT_DLP_EXE = BIN_DIR / "yt-dlp.exe"
 
+SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
 tasks: dict[str, dict] = {}
+client_state = {
+    "connected": False,
+    "last_seen": time.time(),
+}
 
 
 class InfoRequest(BaseModel):
@@ -25,7 +41,7 @@ class InfoRequest(BaseModel):
 
 class DownloadRequest(BaseModel):
     url: str
-    quality: str = "best"  # "best", "1080", "720", "480", "mp3"
+    quality: str = "best"
     is_playlist: bool = False
 
 
@@ -36,12 +52,32 @@ def run_yt_dlp_sync(cmd: list[str]) -> subprocess.CompletedProcess:
         text=True,
         encoding="utf-8",
         errors="replace",
+        creationflags=SUBPROCESS_FLAGS,
     )
 
 
 def cleanup_temp_dir(temp_dir: str, task_id: str):
     shutil.rmtree(temp_dir, ignore_errors=True)
     tasks.pop(task_id, None)
+
+
+def shutdown_process():
+    time.sleep(0.3)
+    os._exit(0)
+
+
+def heartbeat_watchdog():
+    """Tarayıcı sekmesi kapandığında sunucuyu otomatik kapatır."""
+    start_time = time.time()
+    while True:
+        time.sleep(1.5)
+        now = time.time()
+        # Tarayıcı ilk 20 saniye içinde hiç bağlanmadıysa kapat
+        if not client_state["connected"] and (now - start_time > 20):
+            os._exit(0)
+        # Bağlı sekme kapandıktan 5 saniye sonra kapat (F5 yenilemesini etkilemez)
+        if client_state["connected"] and (now - client_state["last_seen"] > 5):
+            os._exit(0)
 
 
 def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: bool):
@@ -57,6 +93,7 @@ def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: b
             encoding="utf-8",
             errors="replace",
             bufsize=1,
+            creationflags=SUBPROCESS_FLAGS,
         )
 
         last_error_line = ""
@@ -118,11 +155,14 @@ def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: b
         if len(files) == 1 and not is_playlist:
             ready_file = files[0]
         else:
-            # Playlist veya çoklu dosya varsa tek ZIP paketi haline getir
             subfolders = [d for d in temp_dir.iterdir() if d.is_dir()]
             archive_name = subfolders[0].name if subfolders else "youtube_playlist"
             zip_base = temp_dir / archive_name
-            zip_path = shutil.make_archive(str(zip_base), "zip", root_dir=subfolders[0] if subfolders else temp_dir)
+            zip_path = shutil.make_archive(
+                str(zip_base),
+                "zip",
+                root_dir=subfolders[0] if subfolders else temp_dir,
+            )
             ready_file = Path(zip_path)
 
         tasks[task_id].update({
@@ -145,6 +185,19 @@ def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: b
 async def serve_ui():
     index_file = BASE_DIR / "static" / "index.html"
     return index_file.read_text(encoding="utf-8")
+
+
+@app.post("/api/heartbeat")
+async def heartbeat():
+    client_state["connected"] = True
+    client_state["last_seen"] = time.time()
+    return {"ok": True}
+
+
+@app.post("/api/shutdown")
+async def shutdown():
+    threading.Thread(target=shutdown_process, daemon=True).start()
+    return {"status": "closing"}
 
 
 @app.post("/api/info")
@@ -271,7 +324,6 @@ async def fetch_completed_file(task_id: str, background_tasks: BackgroundTasks):
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Dosya bulunamadı.")
 
-    # Tarayıcıya indirme tamamlandığında geçici klasörü sil
     background_tasks.add_task(cleanup_temp_dir, task["temp_dir"], task_id)
 
     return FileResponse(path=file_path, filename=task["filename"])
@@ -281,3 +333,24 @@ async def fetch_completed_file(task_id: str, background_tasks: BackgroundTasks):
 async def update_yt_dlp():
     result = await asyncio.to_thread(run_yt_dlp_sync, [str(YT_DLP_EXE), "-U"])
     return {"output": (result.stdout or result.stderr).strip()}
+
+
+def is_port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def open_browser():
+    time.sleep(1.0)
+    webbrowser.open("http://127.0.0.1:8000")
+
+
+if __name__ == "__main__":
+    # Uygulama zaten çalışıyorsa yeni kopya açmak yerine mevcut sekmeyi aç ve çık
+    if is_port_in_use(8000):
+        webbrowser.open("http://127.0.0.1:8000")
+        sys.exit(0)
+
+    threading.Thread(target=open_browser, daemon=True).start()
+    threading.Thread(target=heartbeat_watchdog, daemon=True).start()
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_config=None)
