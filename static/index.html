@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Yerel Video İndirici</title>
+    <title>Video İndirici (YouTube & Instagram)</title>
     <style>
       :root {
         --bg: #0f172a;
@@ -11,6 +11,8 @@
         --border: #334155;
         --primary: #2563eb;
         --primary-hover: #1d4ed8;
+        --playlist-accent: #0284c7;
+        --playlist-bg: rgba(2, 132, 199, 0.12);
         --danger: #dc2626;
         --danger-hover: #b91c1c;
         --text: #f8fafc;
@@ -40,9 +42,27 @@
         align-items: center;
         margin-bottom: 24px;
       }
+      .header-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
       .header h2 {
         font-size: 20px;
         font-weight: 700;
+      }
+      .platform-badges {
+        display: flex;
+        gap: 6px;
+      }
+      .badge {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        color: var(--muted);
       }
       .btn-secondary {
         background: var(--card);
@@ -79,6 +99,7 @@
       }
       input[type="text"] {
         flex: 1;
+        min-width: 0;
       }
       input[type="text"]:focus,
       select:focus {
@@ -94,6 +115,7 @@
         font-weight: 600;
         cursor: pointer;
         white-space: nowrap;
+        transition: background 0.15s ease;
       }
       button.primary:hover {
         background: var(--primary-hover);
@@ -118,22 +140,51 @@
         cursor: not-allowed;
       }
 
-      .options-row {
+      .playlist-box {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 14px;
+        padding: 11px 14px;
+        border-radius: 8px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        transition: all 0.15s ease;
+      }
+      .playlist-box.active {
+        background: var(--playlist-bg);
+        border-color: var(--playlist-accent);
+      }
+      .playlist-left {
         display: flex;
         align-items: center;
-        gap: 8px;
-        margin-top: 12px;
+        gap: 10px;
+      }
+      .playlist-left input[type="checkbox"] {
+        width: 17px;
+        height: 17px;
+        accent-color: var(--playlist-accent);
+        cursor: pointer;
+      }
+      .playlist-left label {
         font-size: 13px;
+        font-weight: 500;
+        color: var(--text);
+        cursor: pointer;
+      }
+      .playlist-tag {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.15);
         color: var(--muted);
+        white-space: nowrap;
       }
-      .options-row input[type="checkbox"] {
-        width: 16px;
-        height: 16px;
-        accent-color: var(--primary);
-        cursor: pointer;
-      }
-      .options-row label {
-        cursor: pointer;
+      .playlist-box.active .playlist-tag {
+        background: var(--playlist-accent);
+        color: #fff;
       }
 
       #info-error {
@@ -162,14 +213,31 @@
         object-fit: cover;
         border-radius: 8px;
         background: #000;
+        flex-shrink: 0;
       }
       .meta {
         flex: 1;
+        min-width: 0;
+      }
+      .mode-pill {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 4px;
+        margin-bottom: 6px;
+        background: rgba(37, 99, 235, 0.2);
+        color: #93c5fd;
+      }
+      .mode-pill.playlist {
+        background: rgba(2, 132, 199, 0.25);
+        color: #7dd3fc;
       }
       .meta h3 {
         font-size: 15px;
         line-height: 1.4;
         margin-bottom: 6px;
+        word-break: break-word;
       }
       .meta p {
         font-size: 13px;
@@ -178,11 +246,17 @@
 
       .controls {
         display: none;
+        flex-wrap: wrap;
         gap: 10px;
         margin-top: 16px;
       }
       .controls select {
-        flex: 1;
+        flex: 1 1 220px;
+        min-width: 0;
+        text-overflow: ellipsis;
+      }
+      .controls button {
+        flex-shrink: 0;
       }
 
       #progress-area {
@@ -220,7 +294,13 @@
   </head>
   <body>
     <div class="header">
-      <h2>Video İndirici</h2>
+      <div class="header-title">
+        <h2>Video İndirici</h2>
+        <div class="platform-badges">
+          <span class="badge">YouTube</span>
+          <span class="badge">Instagram</span>
+        </div>
+      </div>
       <button class="btn-secondary" id="update-btn" onclick="updateYtDlp()">
         yt-dlp Güncelle
       </button>
@@ -231,18 +311,25 @@
         <input
           type="text"
           id="url"
-          placeholder="Video veya oynatma listesi linkini yapıştırın..."
+          placeholder="YouTube veya Instagram video linkini yapıştırın..."
         />
         <button class="primary" id="fetch-btn" onclick="fetchInfo()">
           Getir
         </button>
       </div>
 
-      <div class="options-row">
-        <input type="checkbox" id="is-playlist" />
-        <label for="is-playlist"
-          >Oynatma listesi (Playlist) olarak tüm videoları ZIP indir</label
-        >
+      <div class="playlist-box" id="playlist-box">
+        <div class="playlist-left">
+          <input
+            type="checkbox"
+            id="is-playlist"
+            onchange="onPlaylistToggle()"
+          />
+          <label for="is-playlist" id="playlist-label">
+            Oynatma listesi olarak tüm videoları indir (ZIP)
+          </label>
+        </div>
+        <span class="playlist-tag" id="playlist-tag">Tekil Video</span>
       </div>
 
       <div id="info-error"></div>
@@ -250,6 +337,7 @@
       <div id="preview">
         <img id="thumb" src="" alt="Kapak" />
         <div class="meta">
+          <span class="mode-pill" id="mode-pill">Tekil Video</span>
           <h3 id="video-title">-</h3>
           <p id="video-sub">-</p>
         </div>
@@ -257,10 +345,11 @@
 
       <div class="controls" id="controls-area">
         <select id="quality">
+          <option value="best">Video - En İyi Kalite (MP4)</option>
           <option value="mp3">Ses - En Yüksek Kalite (MP3)</option>
         </select>
         <button class="primary" id="dl-btn" onclick="startDownload()">
-          İndir
+          Videoyu İndir
         </button>
         <button class="danger" id="cancel-btn" onclick="cancelDownload()">
           İptal Et
@@ -277,6 +366,7 @@
       let eventSource = null;
       let currentTaskId = null;
       let infoAbortController = null;
+      let currentMediaData = null;
 
       const QUALITY_LABELS = {
         2160: "Video - 4K Ultra HD (2160p MP4)",
@@ -289,29 +379,99 @@
         144: "Video - 144p (MP4)",
       };
 
-      function renderQualityOptions(heights = []) {
+      function renderQualityOptions(
+        heights = [],
+        isPlaylistMode = false,
+        preserveSelection = false,
+      ) {
         const select = document.getElementById("quality");
+        const previousVal = select.value;
         select.innerHTML = "";
 
+        const suffix = isPlaylistMode ? " (Tüm Liste)" : "";
+
         if (heights.length > 0) {
-          heights.forEach((h, index) => {
+          heights.forEach((h) => {
             const opt = document.createElement("option");
             opt.value = String(h);
             const baseLabel = QUALITY_LABELS[h] || `Video - ${h}p (MP4)`;
-            opt.textContent = index === 0 ? `${baseLabel}` : baseLabel;
+            opt.textContent = `${baseLabel}${suffix}`;
             select.appendChild(opt);
           });
         } else {
           const bestOpt = document.createElement("option");
           bestOpt.value = "best";
-          bestOpt.textContent = "Video - En İyi Kalite (MP4)";
+          bestOpt.textContent = `Video - En İyi Kalite (MP4)${suffix}`;
           select.appendChild(bestOpt);
         }
 
         const mp3Opt = document.createElement("option");
         mp3Opt.value = "mp3";
-        mp3Opt.textContent = "Ses - En Yüksek Kalite (MP3)";
+        mp3Opt.textContent = `Ses - En Yüksek Kalite (MP3)${suffix}`;
         select.appendChild(mp3Opt);
+
+        if (
+          preserveSelection &&
+          [...select.options].some((o) => o.value === previousVal)
+        ) {
+          select.value = previousVal;
+        } else {
+          select.selectedIndex = 0;
+        }
+      }
+
+      function applyPreviewMode(usePlaylist, preserveSelection = false) {
+        if (!currentMediaData) return;
+
+        const box = document.getElementById("playlist-box");
+        const tag = document.getElementById("playlist-tag");
+        const pill = document.getElementById("mode-pill");
+        const dlBtn = document.getElementById("dl-btn");
+        const thumb = document.getElementById("thumb");
+        const titleEl = document.getElementById("video-title");
+        const subEl = document.getElementById("video-sub");
+
+        const target =
+          usePlaylist && currentMediaData.playlist_preview
+            ? currentMediaData.playlist_preview
+            : currentMediaData;
+
+        thumb.src = target.thumbnail || currentMediaData.thumbnail || "";
+        titleEl.innerText = target.title;
+        subEl.innerText = `${target.uploader} • ${target.duration}`;
+        renderQualityOptions(
+          target.qualities || [],
+          usePlaylist,
+          preserveSelection,
+        );
+
+        if (usePlaylist) {
+          box.classList.add("active");
+          tag.innerText = "Tüm Liste (ZIP)";
+          pill.innerText =
+            currentMediaData.platform === "instagram"
+              ? "Çoklu Gönderi (ZIP)"
+              : "Tüm Oynatma Listesi (ZIP)";
+          pill.classList.add("playlist");
+          dlBtn.innerText =
+            currentMediaData.platform === "instagram"
+              ? "Tüm Videoları İndir (ZIP)"
+              : "Tüm Oynatma Listesini İndir (ZIP)";
+        } else {
+          box.classList.remove("active");
+          tag.innerText = "Sadece Bu Video";
+          pill.innerText =
+            currentMediaData.platform === "instagram"
+              ? "Instagram Video"
+              : "Tekil Video";
+          pill.classList.remove("playlist");
+          dlBtn.innerText = "Videoyu İndir";
+        }
+      }
+
+      function onPlaylistToggle() {
+        const checkbox = document.getElementById("is-playlist");
+        applyPreviewMode(checkbox.checked, true);
       }
 
       setInterval(() => {
@@ -319,7 +479,9 @@
       }, 2000);
 
       document.getElementById("url").addEventListener("paste", () => {
-        setTimeout(fetchInfo, 100);
+        setTimeout(() => {
+          fetchInfo();
+        }, 100);
       });
 
       function isValidHttpUrl(str) {
@@ -344,12 +506,17 @@
       }
 
       function resetVideoPanels() {
+        currentMediaData = null;
         document.getElementById("preview").style.display = "none";
         document.getElementById("controls-area").style.display = "none";
+        document.getElementById("playlist-box").style.display = "none";
+        document.getElementById("playlist-box").classList.remove("active");
         document.getElementById("thumb").src = "";
         document.getElementById("video-title").innerText = "-";
         document.getElementById("video-sub").innerText = "-";
-        document.getElementById("is-playlist").checked = false;
+        const cb = document.getElementById("is-playlist");
+        cb.checked = false;
+        cb.disabled = false;
         renderQualityOptions([]);
       }
 
@@ -374,7 +541,7 @@
           infoAbortController.abort();
         }
         infoAbortController = new AbortController();
-        const timeoutId = setTimeout(() => infoAbortController.abort(), 16000);
+        const timeoutId = setTimeout(() => infoAbortController.abort(), 50000);
 
         if (eventSource && !currentTaskId) {
           eventSource.close();
@@ -406,15 +573,21 @@
           });
           const data = await res.json();
           if (res.ok) {
-            if (data.thumbnail)
-              document.getElementById("thumb").src = data.thumbnail;
-            document.getElementById("video-title").innerText = data.title;
-            document.getElementById("video-sub").innerText =
-              `${data.uploader} • ${data.duration}`;
-            document.getElementById("is-playlist").checked = Boolean(
-              data.is_playlist,
-            );
-            renderQualityOptions(data.qualities || []);
+            currentMediaData = data;
+            const cb = document.getElementById("is-playlist");
+            const plBox = document.getElementById("playlist-box");
+
+            if (data.has_playlist_option) {
+              plBox.style.display = "flex";
+              cb.checked = Boolean(data.is_playlist);
+              cb.disabled = Boolean(data.is_pure_playlist);
+            } else {
+              plBox.style.display = "none";
+              cb.checked = false;
+              cb.disabled = false;
+            }
+
+            applyPreviewMode(cb.checked, false);
             document.getElementById("preview").style.display = "flex";
             document.getElementById("controls-area").style.display = "flex";
           } else {
@@ -423,7 +596,7 @@
         } catch (e) {
           if (e.name === "AbortError") {
             showInfoError(
-              "İstek zaman aşımına uğradı (15 sn). Link geçersiz veya oturum (cookies.txt) gerektiriyor olabilir.",
+              "İstek zaman aşımına uğradı. Lütfen bağlantınızı veya linki kontrol edin.",
             );
           } else {
             showInfoError("Sunucuya bağlanılamadı.");
@@ -438,6 +611,9 @@
       function setDownloadingUI(isDownloading) {
         document.getElementById("dl-btn").disabled = isDownloading;
         document.getElementById("quality").disabled = isDownloading;
+        if (currentMediaData && !currentMediaData.is_pure_playlist) {
+          document.getElementById("is-playlist").disabled = isDownloading;
+        }
         document.getElementById("cancel-btn").style.display = isDownloading
           ? "inline-block"
           : "none";

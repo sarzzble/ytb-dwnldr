@@ -11,19 +11,19 @@ import time
 import uuid
 import webbrowser
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="Local Video Downloader")
+app = FastAPI(title="Video İndirici (YouTube & Instagram)")
 
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys._MEIPASS)
-    APP_DIR = Path(sys.executable).resolve().parent
 else:
     BASE_DIR = Path(__file__).resolve().parent
-    APP_DIR = BASE_DIR
 
 BIN_DIR = BASE_DIR / "yt-dlp"
 YT_DLP_EXE = BIN_DIR / "yt-dlp.exe"
@@ -31,6 +31,7 @@ YT_DLP_EXE = BIN_DIR / "yt-dlp.exe"
 SUBPROCESS_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 tasks: dict[str, dict] = {}
+info_cache: dict[str, str] = {}
 client_state = {
     "connected": False,
     "last_seen": time.time(),
@@ -47,17 +48,43 @@ class DownloadRequest(BaseModel):
     is_playlist: bool = False
 
 
-def get_cookie_args() -> list[str]:
-    """Uygulama klasöründe cookies.txt varsa otomatik olarak yt-dlp'ye ekler."""
-    cookie_file = APP_DIR / "cookies.txt"
-    if cookie_file.exists() and cookie_file.is_file():
-        return ["--cookies", str(cookie_file)]
-    return []
-
-
 def is_valid_url(url: str) -> bool:
     u = url.strip().lower()
     return u.startswith("http://") or u.startswith("https://")
+
+
+def parse_url_context(url: str) -> dict:
+    """Linkin platformunu ve oynatma listesi durumunu analiz eder."""
+    parsed = urlparse(url.strip())
+    host = parsed.netloc.lower()
+    path = parsed.path.lower()
+    query = parse_qs(parsed.query)
+
+    is_instagram = "instagram.com" in host
+    is_youtube = "youtube.com" in host or "youtu.be" in host
+
+    is_pure_playlist = False
+    has_attached_playlist = False
+    playlist_url = ""
+
+    if is_youtube:
+        has_video_id = ("v" in query and bool(query["v"][0])) or ("youtu.be" in host and len(path.strip("/")) > 0)
+        list_id = query["list"][0] if ("list" in query and query["list"][0]) else ""
+        is_downloadable_list = bool(list_id) and not list_id.startswith("RD")
+
+        if path.startswith("/playlist") or (is_downloadable_list and not has_video_id):
+            is_pure_playlist = True
+        elif has_video_id and is_downloadable_list:
+            has_attached_playlist = True
+            playlist_url = f"https://www.youtube.com/playlist?list={list_id}"
+
+    return {
+        "platform": "instagram" if is_instagram else ("youtube" if is_youtube else "other"),
+        "is_instagram": is_instagram,
+        "is_pure_playlist": is_pure_playlist,
+        "has_attached_playlist": has_attached_playlist,
+        "playlist_url": playlist_url,
+    }
 
 
 def extract_available_heights(info: dict) -> list[int]:
@@ -83,6 +110,7 @@ def kill_process_tree(proc: subprocess.Popen | None):
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
                 creationflags=SUBPROCESS_FLAGS,
             )
         else:
@@ -95,12 +123,30 @@ def run_yt_dlp_sync(cmd: list[str], timeout: int | None = None) -> subprocess.Co
     return subprocess.run(
         cmd,
         capture_output=True,
+        stdin=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
         creationflags=SUBPROCESS_FLAGS,
     )
+
+
+def build_playlist_preview(pl_info: dict) -> dict:
+    entries = [e for e in (pl_info.get("entries") or []) if e]
+    first_thumb = ""
+    if entries and entries[0].get("thumbnails"):
+        first_thumb = entries[0]["thumbnails"][-1].get("url", "")
+    elif entries and entries[0].get("thumbnail"):
+        first_thumb = entries[0]["thumbnail"]
+
+    return {
+        "title": f"Oynatma Listesi: {pl_info.get('title', 'Adsız Liste')}",
+        "thumbnail": pl_info.get("thumbnail") or first_thumb,
+        "duration": f"Toplam {len(entries)} video (ZIP)",
+        "uploader": pl_info.get("uploader") or pl_info.get("channel") or "YouTube Listesi",
+        "qualities": [2160, 1440, 1080, 720, 480],
+    }
 
 
 def cleanup_temp_dir(temp_dir: str, task_id: str):
@@ -125,7 +171,7 @@ def heartbeat_watchdog():
             os._exit(0)
 
 
-def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: bool):
+def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: bool, is_instagram: bool):
     tasks[task_id]["status"] = "downloading"
     tasks[task_id]["message"] = "İndirme başlatılıyor..."
 
@@ -134,6 +180,7 @@ def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: b
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -194,16 +241,13 @@ def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: b
 
         if process.returncode != 0:
             shutil.rmtree(temp_dir, ignore_errors=True)
-            err_msg = last_error_line or "İndirme sırasında bir hata oluştu."
-            if "login" in err_msg.lower() or "cookies" in err_msg.lower() or "instagram" in err_msg.lower():
-                err_msg += " (Instagram için uygulama klasörüne cookies.txt eklemeniz gerekebilir.)"
             tasks[task_id].update({
                 "status": "error",
-                "message": err_msg,
+                "message": last_error_line or "İndirme sırasında bir hata oluştu.",
             })
             return
 
-        files = [f for f in temp_dir.rglob("*") if f.is_file()]
+        files = [f for f in temp_dir.rglob("*") if f.is_file() and f.name != "cached_info.json"]
         if not files:
             shutil.rmtree(temp_dir, ignore_errors=True)
             tasks[task_id].update({
@@ -216,7 +260,7 @@ def download_worker(task_id: str, cmd: list[str], temp_dir: Path, is_playlist: b
             ready_file = files[0]
         else:
             subfolders = [d for d in temp_dir.iterdir() if d.is_dir()]
-            archive_name = subfolders[0].name if subfolders else "video_playlist"
+            archive_name = subfolders[0].name if subfolders else ("instagram_gonderi" if is_instagram else "video_playlist")
             zip_base = temp_dir / archive_name
             zip_path = shutil.make_archive(
                 str(zip_base),
@@ -269,54 +313,116 @@ async def get_video_info(req: InfoRequest):
     if not is_valid_url(url):
         raise HTTPException(status_code=400, detail="Geçersiz link. URL 'http://' veya 'https://' ile başlamalıdır.")
 
-    cmd = [
-        str(YT_DLP_EXE),
-        "--socket-timeout", "10",
-        "--no-warnings",
-        "--dump-single-json",
-        "--flat-playlist",
-        *get_cookie_args(),
-        url,
-    ]
+    ctx = parse_url_context(url)
+
+    if ctx["is_instagram"]:
+        main_cmd = [
+            str(YT_DLP_EXE),
+            "--force-ipv4",
+            "--socket-timeout", "45",
+            "--retries", "3",
+            "--no-warnings",
+            "--dump-json",
+            url,
+        ]
+    else:
+        main_cmd = [
+            str(YT_DLP_EXE),
+            "--force-ipv4",
+            "--socket-timeout", "15",
+            "--no-warnings",
+            "--dump-single-json",
+            "--flat-playlist" if ctx["is_pure_playlist"] else "--no-playlist",
+            url,
+        ]
 
     try:
-        result = await asyncio.to_thread(run_yt_dlp_sync, cmd, 15)
+        if ctx["has_attached_playlist"]:
+            pl_cmd = [
+                str(YT_DLP_EXE),
+                "--force-ipv4",
+                "--socket-timeout", "15",
+                "--no-warnings",
+                "--dump-single-json",
+                "--flat-playlist",
+                ctx["playlist_url"],
+            ]
+            result, pl_result = await asyncio.gather(
+                asyncio.to_thread(run_yt_dlp_sync, main_cmd, 35),
+                asyncio.to_thread(run_yt_dlp_sync, pl_cmd, 25),
+                return_exceptions=True,
+            )
+            if isinstance(result, Exception):
+                raise result
+        else:
+            result = await asyncio.to_thread(run_yt_dlp_sync, main_cmd, 45)
+            pl_result = None
     except subprocess.TimeoutExpired:
-        raise HTTPException(
-            status_code=408,
-            detail="Bağlantı zaman aşımına uğradı. Instagram linkiyse oturum (cookies.txt) gerekebilir.",
-        )
+        raise HTTPException(status_code=408, detail="Bağlantı zaman aşımına uğradı. Lütfen bağlantınızı veya linki kontrol edin.")
 
     if result.returncode != 0 or not result.stdout.strip():
-        err_detail = "Video bilgisi alınamadı. Linki veya erişim izinlerini kontrol edin."
+        err_detail = "Video bilgisi alınamadı. Linki kontrol edin."
         if result.stderr and "ERROR:" in result.stderr:
             raw_err = result.stderr.split("ERROR:")[-1].strip().splitlines()[0]
             err_detail = f"Bilgi alınamadı: {raw_err}"
         raise HTTPException(status_code=400, detail=err_detail)
 
     try:
-        info = json.loads(result.stdout)
+        lines = [line for line in result.stdout.strip().splitlines() if line.strip()]
+        if ctx["is_instagram"] and len(lines) > 1:
+            entries = [json.loads(line) for line in lines]
+            first = entries[0]
+            carousel_preview = {
+                "title": f"Instagram Çoklu Gönderi ({len(entries)} video)",
+                "thumbnail": first.get("thumbnail") or "",
+                "duration": f"Toplam {len(entries)} video (ZIP)",
+                "uploader": first.get("uploader") or "Instagram",
+                "qualities": [],
+            }
+            return {
+                "platform": "instagram",
+                "is_playlist": True,
+                "is_pure_playlist": True,
+                "has_playlist_option": True,
+                "playlist_preview": carousel_preview,
+                **carousel_preview,
+            }
+        info = json.loads(lines[0])
+        if ctx["is_instagram"]:
+            info_cache[url] = lines[0]
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Sunucudan gelen video verisi okunamadı.")
 
-    if info.get("_type") == "playlist" or "entries" in info:
-        entries = list(info.get("entries") or [])
-        first_thumb = ""
-        if entries and entries[0].get("thumbnails"):
-            first_thumb = entries[0]["thumbnails"][-1].get("url", "")
+    # Saf YouTube Oynatma Listesi
+    if ctx["is_pure_playlist"] and (info.get("_type") == "playlist" or "entries" in info):
+        pl_preview = build_playlist_preview(info)
         return {
+            "platform": ctx["platform"],
             "is_playlist": True,
-            "title": f"Oynatma Listesi: {info.get('title', 'Adsız Liste')}",
-            "thumbnail": info.get("thumbnail") or first_thumb,
-            "duration": f"{len(entries)} video",
-            "uploader": info.get("uploader") or info.get("channel") or "Liste",
-            "qualities": [2160, 1440, 1080, 720, 480],
+            "is_pure_playlist": True,
+            "has_playlist_option": True,
+            "playlist_preview": pl_preview,
+            **pl_preview,
         }
 
-    qualities = extract_available_heights(info)
+    # Tekil Video
+    playlist_preview = None
+    if pl_result and not isinstance(pl_result, Exception) and pl_result.returncode == 0 and pl_result.stdout.strip():
+        try:
+            pl_json = json.loads(pl_result.stdout)
+            if pl_json.get("_type") == "playlist" or "entries" in pl_json:
+                playlist_preview = build_playlist_preview(pl_json)
+        except Exception:
+            playlist_preview = None
+
+    qualities = [] if ctx["is_instagram"] else extract_available_heights(info)
 
     return {
+        "platform": ctx["platform"],
         "is_playlist": False,
+        "is_pure_playlist": False,
+        "has_playlist_option": playlist_preview is not None,
+        "playlist_preview": playlist_preview,
         "title": info.get("title") or "Başlıksız Video",
         "thumbnail": info.get("thumbnail") or "",
         "duration": info.get("duration_string") or "Bilinmiyor",
@@ -334,6 +440,8 @@ async def start_download(req: DownloadRequest):
     if not is_valid_url(url):
         raise HTTPException(status_code=400, detail="Geçersiz link. Lütfen geçerli bir URL girin.")
 
+    ctx = parse_url_context(url)
+
     task_id = str(uuid.uuid4())
     temp_dir = Path(tempfile.mkdtemp(prefix="ytb_dwnldr_"))
 
@@ -346,42 +454,69 @@ async def start_download(req: DownloadRequest):
         "cancelled": False,
     }
 
-    if req.is_playlist:
-        output_template = str(temp_dir / "%(playlist_title)s" / "%(playlist_index)s - %(title)s.%(ext)s")
-        playlist_flag = "--yes-playlist"
-    else:
-        output_template = str(temp_dir / "%(title)s.%(ext)s")
-        playlist_flag = "--no-playlist"
-
-    cmd = [
-        str(YT_DLP_EXE),
-        "--ffmpeg-location", str(BIN_DIR),
-        "--socket-timeout", "15",
-        playlist_flag,
-        "--newline",
-        "--progress-template", "PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
-        *get_cookie_args(),
-        "-o", output_template,
-    ]
-
-    if req.quality == "mp3":
-        cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
-    elif req.quality.isdigit():
-        cmd += [
-            "-f", f"bestvideo[height<={req.quality}]+bestaudio/best[height<={req.quality}]/best",
-            "--merge-output-format", "mp4",
+    if ctx["is_instagram"]:
+        output_template = (
+            str(temp_dir / "%(uploader)s_%(id)s" / "%(autonumber)s - %(uploader)s_%(id)s.%(ext)s")
+            if req.is_playlist
+            else str(temp_dir / "%(uploader)s_%(id)s.%(ext)s")
+        )
+        cmd = [
+            str(YT_DLP_EXE),
+            "--force-ipv4",
+            "--socket-timeout", "45",
+            "--retries", "3",
+            "-N", "4",
+            "--ffmpeg-location", str(BIN_DIR),
+            "--newline",
+            "--progress-template", "PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
+            "-o", output_template,
         ]
-    else:
-        cmd += [
-            "-f", "bestvideo+bestaudio/best",
-            "--merge-output-format", "mp4",
-        ]
+        if req.quality == "mp3":
+            cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
 
-    cmd.append(url)
+        cached_json = info_cache.get(url)
+        if cached_json and not req.is_playlist:
+            info_file = temp_dir / "cached_info.json"
+            info_file.write_text(cached_json, encoding="utf-8")
+            cmd += ["--load-info-json", str(info_file)]
+        else:
+            cmd.append(url)
+    else:
+        target_url = ctx["playlist_url"] if (req.is_playlist and ctx["playlist_url"]) else url
+        output_template = (
+            str(temp_dir / "%(playlist_title)s" / "%(playlist_index)s - %(title)s.%(ext)s")
+            if req.is_playlist
+            else str(temp_dir / "%(title)s.%(ext)s")
+        )
+        playlist_flag = "--yes-playlist" if req.is_playlist else "--no-playlist"
+
+        cmd = [
+            str(YT_DLP_EXE),
+            "--force-ipv4",
+            "--ffmpeg-location", str(BIN_DIR),
+            "--socket-timeout", "25",
+            playlist_flag,
+            "--newline",
+            "--progress-template", "PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
+            "-o", output_template,
+        ]
+        if req.quality == "mp3":
+            cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        elif req.quality.isdigit():
+            cmd += [
+                "-f", f"bestvideo[height<={req.quality}]+bestaudio/best[height<={req.quality}]/best",
+                "--merge-output-format", "mp4",
+            ]
+        else:
+            cmd += [
+                "-f", "bestvideo+bestaudio/best",
+                "--merge-output-format", "mp4",
+            ]
+        cmd.append(target_url)
 
     thread = threading.Thread(
         target=download_worker,
-        args=(task_id, cmd, temp_dir, req.is_playlist),
+        args=(task_id, cmd, temp_dir, req.is_playlist, ctx["is_instagram"]),
         daemon=True,
     )
     thread.start()
